@@ -1,0 +1,2368 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StudySpace — platform by @theannyone</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
+          colors: {
+            brand: {
+              50: '#eef2ff',
+              100: '#e0e7ff',
+              200: '#c7d2fe',
+              500: '#6366f1',
+              600: '#4f46e5',
+              700: '#4338ca',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { font-family: 'Inter', system-ui, sans-serif; background-color: #f8fafc; color: #0f172a; }
+    /* 3D Flashcard Flip */
+    .perspective-1000 { perspective: 1000px; }
+    .transform-style-3d { transform-style: preserve-3d; transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1); }
+    .backface-hidden { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+    .rotate-y-180 { transform: rotateY(180deg); }
+    /* Subtle custom scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    .animate-fade-in { animation: fadeIn 0.25s ease-out forwards; }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-indigo-100 selection:text-indigo-700">
+
+  <!-- Main App Container -->
+  <div id="app" class="min-h-screen flex flex-col">
+    <!-- Loading Screen -->
+    <div class="flex-1 flex flex-col items-center justify-center p-6">
+      <div class="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-lg shadow-indigo-200 animate-pulse mb-4">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+      </div>
+      <p class="text-slate-600 font-medium">Загрузка платформы...</p>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- Modal Container -->
+  <div id="modal-container" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 overflow-y-auto"></div>
+
+  <!-- Firebase & App Logic -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc,
+      onSnapshot, collection, getDocs
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    /* =====================================================================
+       НАСТРОЙКИ ДЛЯ ЗАПУСКА НА СВОЁМ САЙТЕ (ВСТАВЬТЕ СВОИ ДАННЫЕ СЮДА)
+       ===================================================================== */
+    const STUDYSPACE_CONFIG = {
+      firebaseConfig: {
+        apiKey: "AIzaSyDQ7WECheetHo8SluS1MLP9swmEm6oXvlU",
+        authDomain: "studyspace-90eea.firebaseapp.com",
+        projectId: "studyspace-90eea",
+        storageBucket: "studyspace-90eea.firebasestorage.app",
+        messagingSenderId: "634098927201",
+        appId: "1:634098927201:web:753c241604408e736c8c20"
+      },
+      // 2. (Необязательно) Вставьте API-ключ Gemini из Google AI Studio (aistudio.google.com),
+      // чтобы работала кнопка автогенерации тестов и карточек прямо на сайте.
+      // Если оставить пустым — тесты можно легко добавлять через кнопку «Импорт JSON».
+      geminiApiKey: "",
+      // 3. Начальный пароль для входа преподавателя (можно потом поменять в настройках на сайте):
+      defaultTeacherPassword: "1276896590"
+    };
+    /* ===================================================================== */
+
+    // =========================================================================
+    // 1. FIREBASE INITIALIZATION & GLOBAL STATE
+    // =========================================================================
+    const hasCustomFirebase = Boolean(STUDYSPACE_CONFIG.firebaseConfig && STUDYSPACE_CONFIG.firebaseConfig.apiKey && STUDYSPACE_CONFIG.firebaseConfig.apiKey.trim());
+    const previewFirebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+    const activeFirebaseConfig = hasCustomFirebase ? STUDYSPACE_CONFIG.firebaseConfig : previewFirebaseConfig;
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'studyspace-app';
+
+    let app, db, auth;
+    let authUser = null;
+    let useMemoryFallback = false;
+
+    const LOCAL_STORAGE_KEY = 'studyspace_local_state_v1';
+
+    const state = {
+      role: null, // 'teacher' | 'student' | null
+      currentStudentId: null, // logged-in student id
+      selectedStudentId: null, // teacher's selected student id
+      teacherTab: 'schedule', // 'schedule' | 'homework' | 'notes' | 'quizlet'
+      studentTab: 'schedule', // 'schedule' | 'homework' | 'notes' | 'quizlet'
+      loginTab: 'student', // 'student' | 'teacher'
+      showDemoHint: true,
+      teacherPassword: STUDYSPACE_CONFIG.defaultTeacherPassword || 'teacher123',
+      // Data collections
+      students: [],
+      schedules: [],
+      tests: [],
+      materials: [],
+      notes: [],
+      flashcards: [],
+      // UI transient states
+      noteSearch: '',
+      noteCategory: 'Все',
+      activeTestId: null, // student taking test
+      testAnswers: {},
+      testSubmittedResult: null,
+      activeDeckId: null, // student studying flashcards
+      deckCardIndex: 0,
+      deckFlipped: false,
+      deckKnown: new Set(),
+      deckRepeat: new Set(),
+      aiDraftTest: null, // teacher reviewing AI generated test
+      isGeneratingAI: false,
+      isGeneratingCards: false
+    };
+
+    function saveLocalBackup() {
+      try {
+        const snapshot = {
+          teacherPassword: state.teacherPassword,
+          students: state.students,
+          schedules: state.schedules,
+          tests: state.tests,
+          materials: state.materials,
+          notes: state.notes,
+          flashcards: state.flashcards
+        };
+        window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snapshot));
+      } catch (e) { /* ignore storage restrictions */ }
+    }
+
+    function loadLocalBackup() {
+      try {
+        const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (parsed.teacherPassword) state.teacherPassword = parsed.teacherPassword;
+        ['students', 'schedules', 'tests', 'materials', 'notes', 'flashcards'].forEach(k => {
+          if (Array.isArray(parsed[k])) state[k] = parsed[k];
+        });
+        return state.students.length > 0;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // Helper for Firestore collection paths
+    function colRef(name) {
+      return collection(db, 'artifacts', appId, 'public', 'data', name);
+    }
+    function docRef(name, id) {
+      return doc(db, 'artifacts', appId, 'public', 'data', name, id);
+    }
+
+    // =========================================================================
+    // 2. UTILITIES (TOASTS, CLIPBOARD, ESCAPE, QUIZLET PARSER, GEMINI API)
+    // =========================================================================
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    function showToast(message, type = 'success') {
+      const container = document.getElementById('toast-container');
+      const id = 'toast-' + Date.now() + Math.random().toString(36).slice(2, 6);
+      const colors = {
+        success: 'bg-slate-900 text-white border-slate-800',
+        error: 'bg-rose-600 text-white border-rose-700',
+        info: 'bg-indigo-600 text-white border-indigo-700'
+      };
+      const icon = type === 'error'
+        ? '<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>'
+        : '<svg class="w-5 h-5 shrink-0 text-emerald-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>';
+      const el = document.createElement('div');
+      el.id = id;
+      el.className = `pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-xl border shadow-lg text-sm font-medium animate-fade-in ${colors[type] || colors.success}`;
+      el.innerHTML = `${icon}<span>${escapeHtml(message)}</span>`;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transition = 'opacity 0.25s ease';
+        setTimeout(() => el.remove(), 250);
+      }, 3200);
+    }
+
+    function copyToClipboard(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(`Код «${text}» скопирован!`);
+      } catch (e) {
+        showToast('Не удалось скопировать код', 'error');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function parseQuizletEmbed(input) {
+      if (!input) return '';
+      const trimmed = input.trim();
+      // If user pasted full iframe tag, extract src
+      const iframeMatch = trimmed.match(/src=["']([^"']+)["']/i);
+      if (iframeMatch && iframeMatch[1].includes('quizlet.com')) {
+        return iframeMatch[1];
+      }
+      // If user pasted a quizlet URL like https://quizlet.com/123456789/title-flash-cards/
+      const idMatch = trimmed.match(/quizlet\.com\/(?:[a-z]{2}\/)?(\d+)/i);
+      if (idMatch && idMatch[1]) {
+        return `https://quizlet.com/${idMatch[1]}/flashcards/embed?i=1&x=1jj1`;
+      }
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        return trimmed;
+      }
+      return '';
+    }
+
+    function formatDateRu(dateStr) {
+      if (!dateStr) return '';
+      try {
+        const [y, m, d] = dateStr.split('-').map(Number);
+        const date = new Date(y, m - 1, d);
+        return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', weekday: 'short' });
+      } catch {
+        return dateStr;
+      }
+    }
+
+    function openModal(html) {
+      const mc = document.getElementById('modal-container');
+      mc.innerHTML = html;
+      mc.classList.remove('hidden');
+      mc.classList.add('flex');
+      mc.onclick = (e) => { if (e.target === mc) closeModal(); };
+    }
+
+    function closeModal() {
+      const mc = document.getElementById('modal-container');
+      mc.classList.add('hidden');
+      mc.classList.remove('flex');
+      mc.innerHTML = '';
+    }
+
+    function confirmAction(title, message, onConfirm) {
+      openModal(`
+        <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-6 animate-fade-in">
+          <h3 class="text-lg font-bold text-slate-900 mb-2">${escapeHtml(title)}</h3>
+          <p class="text-sm text-slate-600 mb-6">${escapeHtml(message)}</p>
+          <div class="flex justify-end gap-3">
+            <button id="modal-cancel-btn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">Отмена</button>
+            <button id="modal-confirm-btn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700 transition">Удалить</button>
+          </div>
+        </div>
+      `);
+      document.getElementById('modal-cancel-btn').onclick = closeModal;
+      document.getElementById('modal-confirm-btn').onclick = async () => {
+        closeModal();
+        await onConfirm();
+      };
+    }
+
+    // =========================================================================
+    // 3. GEMINI API INTEGRATION (WITH EXPONENTIAL BACKOFF)
+    // =========================================================================
+    async function callGeminiStructured(prompt, schema) {
+      const apiKey = (STUDYSPACE_CONFIG.geminiApiKey || "").trim();
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+      const payload = {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: schema
+        }
+      };
+
+      const delays = [1000, 2000, 4000];
+      for (let attempt = 0; attempt <= delays.length; attempt++) {
+        try {
+          const res = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          if (!res.ok) {
+            if ((res.status === 400 || res.status === 403) && !apiKey) {
+              throw new Error('NO_API_KEY');
+            }
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (!text) throw new Error('Пустой ответ от ИИ');
+          return JSON.parse(text);
+        } catch (err) {
+          if (err.message === 'NO_API_KEY') throw err;
+          if (attempt < delays.length) {
+            await new Promise(r => setTimeout(r, delays[attempt]));
+          } else {
+            throw err;
+          }
+        }
+      }
+    }
+
+    async function generateAITest(topic, level, count, format) {
+      const formatDesc = format === 'choice'
+        ? 'только вопросы с выбором одного правильного ответа (type: "choice", 4 варианта в options)'
+        : format === 'input'
+          ? 'только вопросы с вводом короткого ответа вручную (type: "input", options: [])'
+          : 'смешанный формат: часть вопросов с выбором ответа (type: "choice", 4 варианта в options) и часть с вводом ответа (type: "input", options: [])';
+
+      const prompt = `Ты — опытный репетитор. Составь качественный учебный тест на тему: "${topic}".
+Уровень / предмет: ${level || 'средний'}.
+Количество вопросов: ${count}.
+Формат вопросов: ${formatDesc}.
+Все пояснения (explanation) пиши на русском языке, кратко и понятно для ученика.
+Для вопросов типа "choice" поле correctAnswer должно в точности совпадать с одним из элементов массива options.
+Для вопросов типа "input" поле correctAnswer должно содержать один чёткий правильный ответ (слово или короткую фразу).`;
+
+      const schema = {
+        type: "OBJECT",
+        properties: {
+          title: { type: "STRING" },
+          description: { type: "STRING" },
+          questions: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                type: { type: "STRING" },
+                question: { type: "STRING" },
+                options: { type: "ARRAY", items: { type: "STRING" } },
+                correctAnswer: { type: "STRING" },
+                explanation: { type: "STRING" }
+              },
+              propertyOrdering: ["type", "question", "options", "correctAnswer", "explanation"]
+            }
+          }
+        },
+        propertyOrdering: ["title", "description", "questions"]
+      };
+
+      return await callGeminiStructured(prompt, schema);
+    }
+
+    async function generateAIFlashcards(topic, level, count = 8) {
+      const prompt = `Ты — опытный репетитор. Создай набор из ${count} учебных карточек (термин — перевод/определение) по теме: "${topic}" (уровень/предмет: ${level || 'общий'}). Карточки должны быть лаконичными и удобными для запоминания.`;
+      const schema = {
+        type: "OBJECT",
+        properties: {
+          title: { type: "STRING" },
+          cards: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                term: { type: "STRING" },
+                definition: { type: "STRING" }
+              },
+              propertyOrdering: ["term", "definition"]
+            }
+          }
+        },
+        propertyOrdering: ["title", "cards"]
+      };
+      return await callGeminiStructured(prompt, schema);
+    }
+
+    // =========================================================================
+    // 4. DATA PERSISTENCE LAYER (FIRESTORE + LOCAL FALLBACK)
+    // =========================================================================
+    async function dbAdd(colName, data) {
+      const payload = { ...data, createdAt: Date.now() };
+      if (useMemoryFallback) {
+        const id = colName + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+        state[colName].push({ id, ...payload });
+        saveLocalBackup();
+        render();
+        return id;
+      }
+      if (!authUser) return null;
+      const ref = await addDoc(colRef(colName), payload);
+      return ref.id;
+    }
+
+    async function dbSet(colName, id, data) {
+      const payload = { ...data };
+      if (useMemoryFallback) {
+        const idx = state[colName].findIndex(x => x.id === id);
+        if (idx >= 0) state[colName][idx] = { id, ...payload };
+        else state[colName].push({ id, ...payload });
+        saveLocalBackup();
+        render();
+        return;
+      }
+      if (!authUser) return;
+      await setDoc(docRef(colName, id), payload, { merge: true });
+    }
+
+    async function dbUpdate(colName, id, data) {
+      if (useMemoryFallback) {
+        const idx = state[colName].findIndex(x => x.id === id);
+        if (idx >= 0) state[colName][idx] = { ...state[colName][idx], ...data };
+        saveLocalBackup();
+        render();
+        return;
+      }
+      if (!authUser) return;
+      await updateDoc(docRef(colName, id), data);
+    }
+
+    async function dbDelete(colName, id) {
+      if (useMemoryFallback) {
+        state[colName] = state[colName].filter(x => x.id !== id);
+        saveLocalBackup();
+        render();
+        return;
+      }
+      if (!authUser) return;
+      await deleteDoc(docRef(colName, id));
+    }
+
+    async function saveTeacherPassword(newPass) {
+      state.teacherPassword = newPass;
+      if (useMemoryFallback) {
+        saveLocalBackup();
+        return;
+      }
+      if (!authUser) return;
+      await setDoc(docRef('settings', 'teacher'), { password: newPass }, { merge: true });
+    }
+
+    // =========================================================================
+    // 5. DEMO DATA SEEDING
+    // =========================================================================
+    async function seedDemoDataIfEmpty() {
+      let existingStudents = [];
+      if (useMemoryFallback) {
+        existingStudents = state.students;
+      } else {
+        const snap = await getDocs(colRef('students'));
+        existingStudents = snap.docs;
+      }
+      if (existingStudents.length > 0) return;
+
+      const today = new Date();
+      const fmt = (offsetDays) => {
+        const d = new Date(today);
+        d.setDate(d.getDate() + offsetDays);
+        return d.toISOString().split('T')[0];
+      };
+
+      const alinaId = 'student_alina_demo';
+      const maxId = 'student_max_demo';
+
+      await dbSet('students', alinaId, {
+        name: 'Алина Смирнова',
+        subject: 'Английский язык (B1 — Intermediate)',
+        code: 'ALINA2026',
+        createdAt: Date.now() - 10000
+      });
+      await dbSet('students', maxId, {
+        name: 'Максим Волков',
+        subject: 'Математика (Подготовка к ЕГЭ)',
+        code: 'MAX2026',
+        createdAt: Date.now() - 5000
+      });
+
+      // Schedules
+      await dbAdd('schedules', {
+        studentId: alinaId,
+        date: fmt(1),
+        time: '18:00',
+        topic: 'Present Perfect vs Past Simple: разбор практики и говорение',
+        link: 'https://meet.google.com',
+        status: 'Запланировано'
+      });
+      await dbAdd('schedules', {
+        studentId: alinaId,
+        date: fmt(-3),
+        time: '18:00',
+        topic: 'Фразовые глаголы путешествий (Travel Phrasal Verbs)',
+        link: 'https://meet.google.com',
+        status: 'Проведено'
+      });
+      await dbAdd('schedules', {
+        studentId: maxId,
+        date: fmt(2),
+        time: '16:30',
+        topic: 'Тригонометрические уравнения: отбор корней на окружности',
+        link: 'https://meet.google.com',
+        status: 'Запланировано'
+      });
+
+      // Demo Interactive Test for Alina
+      await dbAdd('tests', {
+        studentId: alinaId,
+        title: 'Present Perfect vs Past Simple',
+        description: 'Закрепляем разницу между завершённым действием в прошлом и опытом/результатом к настоящему моменту.',
+        questionsJson: JSON.stringify([
+          {
+            type: 'choice',
+            question: 'I ___ to London three times in my life.',
+            options: ['was', 'have been', 'went', 'am'],
+            correctAnswer: 'have been',
+            explanation: 'Для жизненного опыта без указания точного времени в прошлом используется Present Perfect (have been).'
+          },
+          {
+            type: 'choice',
+            question: 'She ___ her keys yesterday evening.',
+            options: ['has lost', 'lost', 'loses', 'have lost'],
+            correctAnswer: 'lost',
+            explanation: 'Есть маркер конкретного времени в прошлом (yesterday evening), поэтому нужен Past Simple (lost).'
+          },
+          {
+            type: 'input',
+            question: 'Впишите правильную форму глагола (finish): We have just ___ our project.',
+            options: [],
+            correctAnswer: 'finished',
+            explanation: 'После have just используется третья форма глагола (V3): finished.'
+          }
+        ]),
+        result: null
+      });
+
+      // Demo Homework Material
+      await dbAdd('materials', {
+        studentId: alinaId,
+        title: 'Аудирование: диалог в аэропорту',
+        description: 'Посмотри короткое видео по ссылке, выпиши 5 новых выражений и подготовь краткий пересказ к следующему уроку.',
+        link: 'https://www.bbc.co.uk/learningenglish',
+        fileName: '',
+        fileData: '',
+        completed: false,
+        studentComment: ''
+      });
+
+      // Demo Notes (1 shared, 1 personal)
+      await dbAdd('notes', {
+        studentId: alinaId,
+        isGlobal: false,
+        title: 'Шпаргалка: слова-маркеры времён',
+        category: 'Грамматика',
+        content: 'Present Perfect: already, just, yet, ever, never, since, for.\nPast Simple: yesterday, last week, in 2020, two days ago.\n\nГлавное правило: если в предложении названо точное время в прошлом — всегда выбираем Past Simple!',
+        link: ''
+      });
+      await dbAdd('notes', {
+        studentId: '',
+        isGlobal: true,
+        title: 'Правила переноса и отмены занятий',
+        category: 'Организация',
+        content: '1. Перенести занятие можно бесплатно не позднее чем за 12 часов до начала.\n2. Домашнюю работу желательно сдавать за день до урока, чтобы мы успели разобрать ошибки.\n3. Все ссылки на созвоны всегда находятся во вкладке «Расписание».',
+        link: ''
+      });
+
+      // Demo Flashcards Deck
+      await dbAdd('flashcards', {
+        studentId: alinaId,
+        title: 'Travel Phrasal Verbs',
+        quizletUrl: '',
+        cardsJson: JSON.stringify([
+          { term: 'Check in', definition: 'Зарегистрироваться в отеле или на рейс' },
+          { term: 'Take off', definition: 'Взлетать (о самолёте)' },
+          { term: 'Set off', definition: 'Отправляться в путешествие' },
+          { term: 'Get away', definition: 'Уехать в отпуск, сменить обстановку' },
+          { term: 'Look forward to', definition: 'С нетерпением ждать чего-либо' }
+        ])
+      });
+    }
+
+    // =========================================================================
+    // 6. INITIALIZATION & REALTIME LISTENERS
+    // =========================================================================
+    async function initApp() {
+      try {
+        if (!activeFirebaseConfig) {
+          useMemoryFallback = true;
+          const loaded = loadLocalBackup();
+          if (!loaded) await seedDemoDataIfEmpty();
+          render();
+          return;
+        }
+
+        app = initializeApp(activeFirebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        // Auth BEFORE queries
+        if (!hasCustomFirebase && typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+
+        authUser = auth.currentUser;
+        if (!authUser) {
+          await new Promise((resolve) => {
+            const unsub = onAuthStateChanged(auth, (u) => {
+              if (u) { authUser = u; unsub(); resolve(); }
+            });
+          });
+        }
+
+        // Load teacher password
+        try {
+          const settingsSnap = await getDoc(docRef('settings', 'teacher'));
+          if (settingsSnap.exists() && settingsSnap.data().password) {
+            state.teacherPassword = settingsSnap.data().password;
+          }
+        } catch (e) { /* use default */ }
+
+        await seedDemoDataIfEmpty();
+
+        // Subscribe to collections
+        const collections = ['students', 'schedules', 'tests', 'materials', 'notes', 'flashcards'];
+        collections.forEach((colName) => {
+          onSnapshot(colRef(colName), (snapshot) => {
+            state[colName] = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+            if (state.role === 'teacher' && !state.selectedStudentId && state.students.length > 0) {
+              state.selectedStudentId = state.students[0].id;
+            }
+            render();
+          }, (err) => {
+            console.error(`Firestore error (${colName}):`, err);
+            showToast('Ошибка синхронизации данных', 'error');
+          });
+        });
+
+        render();
+      } catch (err) {
+        console.error('Init error, switching to local mode:', err);
+        useMemoryFallback = true;
+        const loaded = loadLocalBackup();
+        if (!loaded) await seedDemoDataIfEmpty();
+        render();
+      }
+    }
+
+    // =========================================================================
+    // 7. RENDERING ROUTER
+    // =========================================================================
+    function render() {
+      const root = document.getElementById('app');
+      if (!state.role) {
+        root.innerHTML = renderAuthScreen();
+        bindAuthEvents();
+      } else if (state.role === 'teacher') {
+        root.innerHTML = renderTeacherDashboard();
+        bindTeacherEvents();
+      } else if (state.role === 'student') {
+        root.innerHTML = renderStudentDashboard();
+        bindStudentEvents();
+      }
+    }
+
+    // =========================================================================
+    // 8. AUTH SCREEN
+    // =========================================================================
+    function renderAuthScreen() {
+      const isStudent = state.loginTab === 'student';
+      return `
+        <div class="flex-1 flex items-center justify-center p-4 sm:p-6 bg-gradient-to-br from-indigo-50/70 via-slate-50 to-violet-50/70">
+          <div class="w-full max-w-md animate-fade-in">
+            <!-- Brand Header -->
+            <div class="text-center mb-7">
+              <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-200 mb-4">
+                <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+              </div>
+              <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">StudySpace</h1>
+              <p class="text-xs text-slate-500 mt-1 font-medium tracking-wide">platform by @theannyone</p>
+            </div>
+
+            <!-- Auth Card -->
+            <div class="bg-white rounded-2xl shadow-xl shadow-slate-200/60 border border-slate-200/80 overflow-hidden">
+              <!-- Role Tabs -->
+              <div class="grid grid-cols-2 p-1.5 bg-slate-100/80 m-4 rounded-xl">
+                <button id="tab-student" class="py-2.5 text-sm font-semibold rounded-lg transition ${isStudent ? 'bg-white text-indigo-600 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                  Я ученик
+                </button>
+                <button id="tab-teacher" class="py-2.5 text-sm font-semibold rounded-lg transition ${!isStudent ? 'bg-white text-indigo-600 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                  Я преподаватель
+                </button>
+              </div>
+
+              <div class="px-6 pb-6 pt-2">
+                ${isStudent ? `
+                  <form id="student-login-form" class="space-y-4">
+                    <div>
+                      <label class="block text-sm font-medium text-slate-700 mb-1.5">Персональный код доступа</label>
+                      <input id="student-code-input" type="text" required placeholder="Например: ALINA2026"
+                        class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none text-slate-900 font-medium uppercase tracking-wider transition" />
+                      <p class="text-xs text-slate-500 mt-1.5">Код выдаёт преподаватель. Вы увидите только свой кабинет.</p>
+                    </div>
+                    <button type="submit" class="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-md shadow-indigo-200 transition">
+                      Войти в личный кабинет
+                    </button>
+                  </form>
+                ` : `
+                  <form id="teacher-login-form" class="space-y-4">
+                    <div>
+                      <label class="block text-sm font-medium text-slate-700 mb-1.5">Пароль преподавателя</label>
+                      <input id="teacher-pass-input" type="password" required placeholder="Введите пароль"
+                        class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none text-slate-900 transition" />
+                    </div>
+                    <button type="submit" class="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-md shadow-indigo-200 transition">
+                      Войти в панель управления
+                    </button>
+                  </form>
+                `}
+              </div>
+            </div>
+      `;
+    }
+
+    function bindAuthEvents() {
+      document.getElementById('tab-student').onclick = () => { state.loginTab = 'student'; render(); };
+      document.getElementById('tab-teacher').onclick = () => { state.loginTab = 'teacher'; render(); };
+      
+
+      const studentForm = document.getElementById('student-login-form');
+      if (studentForm) {
+        studentForm.onsubmit = (e) => {
+          e.preventDefault();
+          const code = document.getElementById('student-code-input').value.trim().toUpperCase();
+          const found = state.students.find(s => (s.code || '').toUpperCase() === code);
+          if (!found) {
+            showToast('Ученик с таким кодом не найден', 'error');
+            return;
+          }
+          state.role = 'student';
+          state.currentStudentId = found.id;
+          state.studentTab = 'schedule';
+          showToast(`Добро пожаловать, ${found.name}!`);
+          render();
+        };
+      }
+
+      const teacherForm = document.getElementById('teacher-login-form');
+      if (teacherForm) {
+        teacherForm.onsubmit = (e) => {
+          e.preventDefault();
+          const pass = document.getElementById('teacher-pass-input').value;
+          if (pass !== state.teacherPassword) {
+            showToast('Неверный пароль преподавателя', 'error');
+            return;
+          }
+          state.role = 'teacher';
+          if (!state.selectedStudentId && state.students.length > 0) {
+            state.selectedStudentId = state.students[0].id;
+          }
+          showToast('Вы вошли как преподаватель');
+          render();
+        };
+      }
+
+      document.querySelectorAll('[data-quick-student]').forEach(btn => {
+        btn.onclick = () => {
+          const code = btn.getAttribute('data-quick-student');
+          const found = state.students.find(s => (s.code || '').toUpperCase() === code);
+          if (found) {
+            state.role = 'student';
+            state.currentStudentId = found.id;
+            state.studentTab = 'schedule';
+            showToast(`Вход в кабинет: ${found.name}`);
+            render();
+          } else {
+            showToast('Демо-ученик был удалён', 'error');
+          }
+        };
+      });
+
+      const quickTeacher = document.getElementById('quick-teacher-btn');
+      if (quickTeacher) {
+        quickTeacher.onclick = () => {
+          state.role = 'teacher';
+          if (!state.selectedStudentId && state.students.length > 0) {
+            state.selectedStudentId = state.students[0].id;
+          }
+          showToast('Вы вошли как преподаватель');
+          render();
+        };
+      }
+    }
+
+    // =========================================================================
+    // 9. TEACHER DASHBOARD
+    // =========================================================================
+    function renderTeacherDashboard() {
+      const sortedStudents = [...state.students].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      const selectedStudent = sortedStudents.find(s => s.id === state.selectedStudentId) || sortedStudents[0] || null;
+      if (selectedStudent && state.selectedStudentId !== selectedStudent.id) {
+        state.selectedStudentId = selectedStudent.id;
+      }
+
+      const tabs = [
+        { id: 'schedule', label: 'Расписание' },
+        { id: 'homework', label: 'ДЗ и Тесты' },
+        { id: 'notes', label: 'Памятки' },
+        { id: 'quizlet', label: 'Quizlet и Карточки' }
+      ];
+
+      return `
+        <!-- Top Navbar -->
+        <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+          <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+              <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+              </div>
+              <div>
+                <span class="font-bold text-slate-900 text-base sm:text-lg leading-tight block">StudySpace</span>
+                <span class="text-[11px] font-medium text-indigo-600 block">platform by @theannyone</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 sm:gap-3">
+              <button id="teacher-settings-btn" class="px-3 py-2 rounded-xl text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 transition flex items-center gap-1.5">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                <span class="hidden sm:inline">Настройки</span>
+              </button>
+              <button id="logout-btn" class="px-3 py-2 rounded-xl text-xs sm:text-sm font-medium text-rose-600 hover:bg-rose-50 transition">
+                Выйти
+              </button>
+            </div>
+          </div>
+          ${useMemoryFallback ? `
+            <div class="bg-amber-50 border-t border-amber-200/80 px-4 py-1.5 text-center text-xs font-medium text-amber-800">
+              Локальный режим (подключите Firebase в коде для синхронизации между устройствами)
+            </div>
+          ` : ''}
+        </header>
+
+        <!-- Main Layout -->
+        <div class="max-w-7xl mx-auto w-full px-4 sm:px-6 py-6 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <!-- Left Sidebar: Students List -->
+          <aside class="lg:col-span-4 xl:col-span-3 space-y-4">
+            <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4">
+              <div class="flex items-center justify-between mb-3">
+                <h2 class="font-bold text-slate-900 text-sm uppercase tracking-wider">Ученики (${sortedStudents.length})</h2>
+                <button id="add-student-btn" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition shadow-xs">
+                  + Добавить
+                </button>
+              </div>
+              <div class="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+                ${sortedStudents.length === 0 ? `
+                  <p class="text-sm text-slate-500 text-center py-6">Пока нет учеников. Нажмите «+ Добавить».</p>
+                ` : sortedStudents.map(s => {
+                  const active = selectedStudent && s.id === selectedStudent.id;
+                  return `
+                    <div data-select-student="${s.id}" class="p-3 rounded-xl border cursor-pointer transition ${active ? 'bg-indigo-50/70 border-indigo-300 shadow-xs' : 'bg-white border-slate-100 hover:border-slate-200 hover:bg-slate-50'}">
+                      <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
+                          <p class="font-semibold text-slate-900 text-sm truncate">${escapeHtml(s.name)}</p>
+                          <p class="text-xs text-slate-500 truncate mt-0.5">${escapeHtml(s.subject || 'Предмет не указан')}</p>
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                          <button type="button" data-edit-student="${s.id}" title="Редактировать" class="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-white transition">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+                          </button>
+                          <button type="button" data-delete-student="${s.id}" title="Удалить" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white transition">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                      <div class="mt-2.5 flex items-center justify-between gap-2 pt-2 border-t border-slate-100/80">
+                        <span class="text-[11px] font-mono font-semibold text-indigo-700 bg-indigo-100/70 px-2 py-0.5 rounded-md">${escapeHtml(s.code)}</span>
+                        <button type="button" data-copy-code="${escapeHtml(s.code)}" class="text-[11px] font-medium text-slate-500 hover:text-indigo-600 transition flex items-center gap-1">
+                          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+                          Копировать
+                        </button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          </aside>
+
+          <!-- Right Workspace: Selected Student Management -->
+          <main class="lg:col-span-8 xl:col-span-9 space-y-5">
+            ${!selectedStudent ? `
+              <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center">
+                <p class="text-slate-500">Добавьте первого ученика, чтобы начать работу.</p>
+              </div>
+            ` : `
+              <!-- Student Banner + Tabs -->
+              <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+                  <div>
+                    <h1 class="text-xl font-bold text-slate-900">${escapeHtml(selectedStudent.name)}</h1>
+                    <p class="text-sm text-slate-500">${escapeHtml(selectedStudent.subject || 'Индивидуальные занятия')}</p>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs text-slate-500">Код входа:</span>
+                    <button type="button" data-copy-code="${escapeHtml(selectedStudent.code)}" class="px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 font-mono font-bold text-xs hover:bg-indigo-100 transition">
+                      ${escapeHtml(selectedStudent.code)}
+                    </button>
+                  </div>
+                </div>
+                <!-- 4 Tabs -->
+                <div class="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
+                  ${tabs.map(t => `
+                    <button data-teacher-tab="${t.id}" class="px-4 py-2 rounded-xl text-sm font-semibold transition ${state.teacherTab === t.id ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'}">
+                      ${t.label}
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+
+              <!-- Active Tab Content -->
+              <div class="animate-fade-in">
+                ${state.teacherTab === 'schedule' ? renderTeacherScheduleTab(selectedStudent) : ''}
+                ${state.teacherTab === 'homework' ? renderTeacherHomeworkTab(selectedStudent) : ''}
+                ${state.teacherTab === 'notes' ? renderTeacherNotesTab(selectedStudent) : ''}
+                ${state.teacherTab === 'quizlet' ? renderTeacherQuizletTab(selectedStudent) : ''}
+              </div>
+            `}
+          </main>
+        </div>
+      `;
+    }
+
+    // --- Teacher Tab 1: Schedule ---
+    function renderTeacherScheduleTab(student) {
+      const items = state.schedules
+        .filter(x => x.studentId === student.id)
+        .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+
+      return `
+        <div class="space-y-5">
+          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
+            <h3 class="font-bold text-slate-900 mb-4">Добавить занятие</h3>
+            <form id="add-schedule-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Дата</label>
+                <input name="date" type="date" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-indigo-500 outline-none" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Время</label>
+                <input name="time" type="time" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-indigo-500 outline-none" />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Тема урока</label>
+                <input name="topic" type="text" required placeholder="Например: Грамматика и аудирование" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-indigo-500 outline-none" />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Ссылка на созвон (Zoom / Meet / Телемост)</label>
+                <input name="link" type="url" placeholder="https://meet.google.com/..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-indigo-500 outline-none" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Статус</label>
+                <select name="status" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-indigo-500 outline-none bg-white">
+                  <option value="Запланировано">Запланировано</option>
+                  <option value="Проведено">Проведено</option>
+                </select>
+              </div>
+              <div class="flex items-end">
+                <button type="submit" class="w-full py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition">
+                  Добавить урок
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
+            <h3 class="font-bold text-slate-900 mb-4">Занятия ученика (${items.length})</h3>
+            ${items.length === 0 ? `<p class="text-sm text-slate-500">Расписание пока пусто.</p>` : `
+              <div class="space-y-3">
+                ${items.map(item => `
+                  <div class="p-4 rounded-xl border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-indigo-200 transition">
+                    <div class="space-y-1">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="text-sm font-bold text-slate-900">${formatDateRu(item.date)} • ${escapeHtml(item.time)}</span>
+                        <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${item.status === 'Проведено' ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'}">
+                          ${escapeHtml(item.status)}
+                        </span>
+                      </div>
+                      <p class="text-sm text-slate-700 font-medium">${escapeHtml(item.topic)}</p>
+                      ${item.link ? `<a href="${escapeHtml(item.link)}" target="_blank" class="inline-block text-xs text-indigo-600 hover:underline">Ссылка на урок ↗</a>` : ''}
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <button data-toggle-lesson="${item.id}" class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 hover:bg-slate-50 transition">
+                        ${item.status === 'Проведено' ? 'Вернуть в план' : 'Отметить проведённым'}
+                      </button>
+                      <button data-delete-lesson="${item.id}" class="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    // --- Teacher Tab 2: Homework & AI Tests ---
+    function renderTeacherHomeworkTab(student) {
+      const tests = state.tests.filter(t => t.studentId === student.id).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const materials = state.materials.filter(m => m.studentId === student.id).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      return `
+        <div class="space-y-6">
+          <!-- AI Test Generator -->
+          <div class="bg-gradient-to-br from-indigo-50/80 to-violet-50/60 rounded-2xl border border-indigo-200/70 p-5">
+            <div class="flex items-center gap-2 mb-3">
+              <span class="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-sm font-bold">ИИ</span>
+              <div>
+                <h3 class="font-bold text-slate-900">Генератор тестов с ИИ (Gemini)</h3>
+                <p class="text-xs text-slate-600">Создайте интерактивный тест за пару секунд, проверьте вопросы и назначьте ученику</p>
+              </div>
+            </div>
+            <form id="ai-test-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-medium text-slate-700 mb-1">Тема теста</label>
+                <input name="topic" type="text" required placeholder="Например: Артикли a/an/the или Квадратные уравнения" class="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-white text-sm focus:border-indigo-500 outline-none" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Уровень / Предмет</label>
+                <input name="level" type="text" value="${escapeHtml(student.subject || '')}" placeholder="Например: B1" class="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-white text-sm focus:border-indigo-500 outline-none" />
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">Вопросов</label>
+                  <input name="count" type="number" min="3" max="10" value="5" class="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-white text-sm outline-none" />
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">Формат</label>
+                  <select name="format" class="w-full px-2 py-2 rounded-xl border border-indigo-200 bg-white text-xs outline-none">
+                    <option value="mixed">Смешанный</option>
+                    <option value="choice">Выбор</option>
+                    <option value="input">Ввод</option>
+                  </select>
+                </div>
+              </div>
+              <div class="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-3 pt-1">
+                <button type="submit" ${state.isGeneratingAI ? 'disabled' : ''} class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition flex items-center gap-2">
+                  ${state.isGeneratingAI ? '<span class="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin"></span> Генерация теста...' : '✨ Сгенерировать тест'}
+                </button>
+                <button type="button" id="open-json-import-btn" class="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-sm font-semibold transition">
+                  Импорт JSON / Вручную
+                </button>
+              </div>
+            </form>
+
+            ${state.aiDraftTest ? `
+              <div class="mt-5 bg-white rounded-xl border border-indigo-200 p-4 space-y-4 animate-fade-in">
+                <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div>
+                    <span class="text-xs font-bold uppercase text-indigo-600">Предпросмотр теста</span>
+                    <input id="draft-test-title" type="text" value="${escapeHtml(state.aiDraftTest.title)}" class="block w-full font-bold text-slate-900 text-base mt-0.5 border-b border-transparent focus:border-indigo-400 outline-none" />
+                  </div>
+                  <button id="discard-draft-btn" class="text-xs text-slate-400 hover:text-rose-600">Отменить</button>
+                </div>
+                <div class="space-y-3 max-h-80 overflow-y-auto pr-1">
+                  ${state.aiDraftTest.questions.map((q, idx) => `
+                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/70 text-sm space-y-1.5">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-slate-500">Вопрос ${idx + 1} (${q.type === 'input' ? 'Ввод ответа' : 'Выбор варианта'})</span>
+                      </div>
+                      <p class="font-medium text-slate-900">${escapeHtml(q.question)}</p>
+                      ${q.options && q.options.length ? `<p class="text-xs text-slate-600">Варианты: ${q.options.map(escapeHtml).join(' | ')}</p>` : ''}
+                      <p class="text-xs text-emerald-700 font-semibold">Ответ: ${escapeHtml(q.correctAnswer)}</p>
+                      ${q.explanation ? `<p class="text-xs text-slate-500">Пояснение: ${escapeHtml(q.explanation)}</p>` : ''}
+                    </div>
+                  `).join('')}
+                </div>
+                <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button id="assign-draft-btn" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition">
+                    Назначить тест ученику
+                  </button>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+
+          <!-- Assigned Tests & Results -->
+          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
+            <h3 class="font-bold text-slate-900 mb-4">Назначенные тесты (${tests.length})</h3>
+            ${tests.length === 0 ? `<p class="text-sm text-slate-500">Ученику пока не назначено ни одного теста.</p>` : `
+              <div class="space-y-3">
+                ${tests.map(t => {
+                  let qCount = 0;
+                  try { qCount = JSON.parse(t.questionsJson || '[]').length; } catch {}
+                  const res = t.result;
+                  return `
+                    <div class="p-4 rounded-xl border border-slate-200/80 space-y-2">
+                      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <h4 class="font-bold text-slate-900 text-sm">${escapeHtml(t.title)}</h4>
+                          <p class="text-xs text-slate-500">${qCount} вопросов</p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                          ${res ? `
+                            <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700">
+                              Пройдено: ${res.score} из ${res.total}
+                            </span>
+                            <button data-view-result="${t.id}" class="px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition">
+                              Разбор ошибок
+                            </button>
+                          ` : `
+                            <span class="px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700">Ожидает прохождения</span>
+                          `}
+                          <button data-delete-test="${t.id}" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
+
+          <!-- Homework Materials -->
+          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-5">
+            <h3 class="font-bold text-slate-900">Загрузить материал / задание к ДЗ</h3>
+            <form id="add-material-form" class="space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input name="title" type="text" required placeholder="Название задания или материала" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+                <input name="link" type="url" placeholder="Ссылка на файл / видео / документ (необязательно)" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+              </div>
+              <textarea name="description" rows="2" placeholder="Описание задания для ученика..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500"></textarea>
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <label class="text-xs text-slate-600 flex items-center gap-2 cursor-pointer">
+                  <span>Прикрепить файл (до 400 КБ):</span>
+                  <input id="material-file-input" type="file" class="text-xs text-slate-500 file:mr-2 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100" />
+                </label>
+                <button type="submit" class="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition">
+                  Добавить материал
+                </button>
+              </div>
+            </form>
+
+            <div class="border-t border-slate-100 pt-4 space-y-3">
+              <h4 class="font-semibold text-sm text-slate-700">Материалы ученика (${materials.length})</h4>
+              ${materials.length === 0 ? `<p class="text-sm text-slate-500">Материалов пока нет.</p>` : materials.map(m => `
+                <div class="p-4 rounded-xl border border-slate-200/80 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div class="space-y-1">
+                    <div class="flex items-center gap-2">
+                      <span class="font-bold text-sm text-slate-900">${escapeHtml(m.title)}</span>
+                      <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${m.completed ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}">
+                        ${m.completed ? 'Выполнено' : 'В процессе'}
+                      </span>
+                    </div>
+                    ${m.description ? `<p class="text-xs text-slate-600 whitespace-pre-line">${escapeHtml(m.description)}</p>` : ''}
+                    <div class="flex flex-wrap gap-3 pt-1">
+                      ${m.link ? `<a href="${escapeHtml(m.link)}" target="_blank" class="text-xs font-medium text-indigo-600 hover:underline">Открыть ссылку ↗</a>` : ''}
+                      ${m.fileData ? `<a href="${m.fileData}" download="${escapeHtml(m.fileName || 'file')}" class="text-xs font-medium text-violet-600 hover:underline">📎 Скачать: ${escapeHtml(m.fileName)}</a>` : ''}
+                    </div>
+                    ${m.studentComment ? `<div class="mt-2 p-2.5 rounded-lg bg-amber-50/70 border border-amber-100 text-xs text-slate-700"><span class="font-semibold text-amber-800">Комментарий ученика:</span> ${escapeHtml(m.studentComment)}</div>` : ''}
+                  </div>
+                  <button data-delete-material="${m.id}" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition self-start">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // --- Teacher Tab 3: Notes (Памятки) ---
+    function renderTeacherNotesTab(student) {
+      const notes = state.notes
+        .filter(n => n.isGlobal || n.studentId === student.id)
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      return `
+        <div class="space-y-5">
+          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
+            <h3 class="font-bold text-slate-900 mb-4">Создать памятку / конспект</h3>
+            <form id="add-note-form" class="space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input name="title" type="text" required placeholder="Заголовок памятки" class="sm:col-span-2 w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+                <input name="category" type="text" placeholder="Категория (Грамматика, Формулы...)" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+              </div>
+              <textarea name="content" rows="4" required placeholder="Текст правила, шпаргалки или конспекта..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500"></textarea>
+              <input name="link" type="url" placeholder="Ссылка на дополнительный материал (необязательно)" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                <label class="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                  <input name="isGlobal" type="checkbox" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500" />
+                  <span>Показать <strong>всем ученикам</strong> (общая база памяток)</span>
+                </label>
+                <button type="submit" class="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition">
+                  Сохранить памятку
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            ${notes.length === 0 ? `<p class="text-sm text-slate-500 col-span-2">Памяток пока нет.</p>` : notes.map(n => `
+              <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 flex flex-col justify-between gap-3">
+                <div class="space-y-2">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700">${escapeHtml(n.category || 'Общее')}</span>
+                      ${n.isGlobal ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-violet-50 text-violet-700">Для всех</span>` : ''}
+                    </div>
+                    <button data-delete-note="${n.id}" class="p-1 rounded-lg text-slate-400 hover:text-rose-600 transition">
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                    </button>
+                  </div>
+                  <h4 class="font-bold text-slate-900">${escapeHtml(n.title)}</h4>
+                  <p class="text-sm text-slate-600 whitespace-pre-line">${escapeHtml(n.content)}</p>
+                  ${n.link ? `<a href="${escapeHtml(n.link)}" target="_blank" class="inline-block text-xs font-semibold text-indigo-600 hover:underline pt-1">Открыть материал ↗</a>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    // --- Teacher Tab 4: Quizlet & Flashcards ---
+    function renderTeacherQuizletTab(student) {
+      const decks = state.flashcards
+        .filter(d => d.studentId === student.id)
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      return `
+        <div class="space-y-6">
+          <!-- AI Flashcards Generator -->
+          <div class="bg-gradient-to-br from-violet-50/80 to-indigo-50/60 rounded-2xl border border-indigo-200/70 p-5">
+            <h3 class="font-bold text-slate-900 mb-1">✨ Сгенерировать набор карточек с ИИ</h3>
+            <p class="text-xs text-slate-600 mb-3">Укажите тему — ИИ создаст карточки «Термин — Перевод/Определение» для встроенного 3D-тренажёра.</p>
+            <form id="ai-cards-form" class="flex flex-col sm:flex-row gap-3">
+              <input name="topic" type="text" required placeholder="Например: Неправильные глаголы или Термины по биологии" class="flex-1 px-3 py-2 rounded-xl border border-indigo-200 bg-white text-sm outline-none focus:border-indigo-500" />
+              <button type="submit" ${state.isGeneratingCards ? 'disabled' : ''} class="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold transition shrink-0">
+                ${state.isGeneratingCards ? 'Генерация...' : 'Создать карточки'}
+              </button>
+            </form>
+          </div>
+
+          <!-- Manual / Quizlet Embed Form -->
+          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
+            <h3 class="font-bold text-slate-900 mb-3">Добавить модуль Quizlet или свои карточки</h3>
+            <form id="add-deck-form" class="space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input name="title" type="text" required placeholder="Название модуля (например: Unit 4 Vocabulary)" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+                <input name="quizletUrl" type="text" placeholder="Ссылка или embed-код Quizlet (необязательно)" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Свои карточки (каждая с новой строки в формате: <code>Термин - Определение</code>)</label>
+                <textarea name="cardsText" rows="4" placeholder="Apple - Яблоко&#10;Run - Бежать&#10;Schedule - Расписание" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500 font-mono"></textarea>
+              </div>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition">
+                Сохранить модуль
+              </button>
+            </form>
+          </div>
+
+          <!-- Existing Decks -->
+          <div class="space-y-3">
+            ${decks.length === 0 ? `<p class="text-sm text-slate-500">Модулей карточек пока нет.</p>` : decks.map(d => {
+              let cards = [];
+              try { cards = JSON.parse(d.cardsJson || '[]'); } catch {}
+              return `
+                <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 flex items-center justify-between gap-4">
+                  <div>
+                    <h4 class="font-bold text-slate-900">${escapeHtml(d.title)}</h4>
+                    <div class="flex items-center gap-2 mt-1">
+                      ${cards.length ? `<span class="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">${cards.length} карточек</span>` : ''}
+                      ${d.quizletUrl ? `<span class="text-xs px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-700 font-semibold">Quizlet виджет</span>` : ''}
+                    </div>
+                  </div>
+                  <button data-delete-deck="${d.id}" class="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                  </button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function bindTeacherEvents() {
+      document.getElementById('logout-btn').onclick = () => {
+        state.role = null;
+        state.aiDraftTest = null;
+        render();
+      };
+
+      document.getElementById('teacher-settings-btn').onclick = () => {
+        openModal(`
+          <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-6 animate-fade-in">
+            <h3 class="text-lg font-bold text-slate-900 mb-4">Настройки преподавателя</h3>
+            <form id="change-pass-form" class="space-y-4">
+              <div>
+                <label class="block text-sm font-medium text-slate-700 mb-1">Новый пароль для входа</label>
+                <input name="password" type="text" required minlength="4" value="${escapeHtml(state.teacherPassword)}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+              </div>
+              <div class="flex justify-end gap-2">
+                <button type="button" id="close-settings-btn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Отмена</button>
+                <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Сохранить</button>
+              </div>
+            </form>
+          </div>
+        `);
+        document.getElementById('close-settings-btn').onclick = closeModal;
+        document.getElementById('change-pass-form').onsubmit = async (e) => {
+          e.preventDefault();
+          const newPass = e.target.password.value.trim();
+          if (newPass) {
+            await saveTeacherPassword(newPass);
+            closeModal();
+            showToast('Пароль преподавателя обновлён');
+          }
+        };
+      };
+
+      document.getElementById('add-student-btn').onclick = () => openStudentModal(null);
+
+      document.querySelectorAll('[data-select-student]').forEach(el => {
+        el.onclick = (e) => {
+          if (e.target.closest('button')) return;
+          state.selectedStudentId = el.getAttribute('data-select-student');
+          state.aiDraftTest = null;
+          render();
+        };
+      });
+
+      document.querySelectorAll('[data-edit-student]').forEach(btn => {
+        btn.onclick = () => {
+          const st = state.students.find(s => s.id === btn.getAttribute('data-edit-student'));
+          if (st) openStudentModal(st);
+        };
+      });
+
+      document.querySelectorAll('[data-delete-student]').forEach(btn => {
+        btn.onclick = () => {
+          const id = btn.getAttribute('data-delete-student');
+          const st = state.students.find(s => s.id === id);
+          confirmAction('Удалить ученика?', `Вы уверены, что хотите удалить профиль «${st?.name}»?`, async () => {
+            await dbDelete('students', id);
+            if (state.selectedStudentId === id) state.selectedStudentId = null;
+            showToast('Ученик удалён');
+          });
+        };
+      });
+
+      document.querySelectorAll('[data-copy-code]').forEach(btn => {
+        btn.onclick = () => copyToClipboard(btn.getAttribute('data-copy-code'));
+      });
+
+      document.querySelectorAll('[data-teacher-tab]').forEach(btn => {
+        btn.onclick = () => {
+          state.teacherTab = btn.getAttribute('data-teacher-tab');
+          render();
+        };
+      });
+
+      // Tab 1: Schedule events
+      const schedForm = document.getElementById('add-schedule-form');
+      if (schedForm) {
+        schedForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(schedForm);
+          await dbAdd('schedules', {
+            studentId: state.selectedStudentId,
+            date: fd.get('date'),
+            time: fd.get('time'),
+            topic: fd.get('topic'),
+            link: fd.get('link') || '',
+            status: fd.get('status')
+          });
+          schedForm.reset();
+          showToast('Занятие добавлено в расписание');
+        };
+      }
+
+      document.querySelectorAll('[data-toggle-lesson]').forEach(btn => {
+        btn.onclick = async () => {
+          const id = btn.getAttribute('data-toggle-lesson');
+          const item = state.schedules.find(x => x.id === id);
+          if (!item) return;
+          const nextStatus = item.status === 'Проведено' ? 'Запланировано' : 'Проведено';
+          await dbUpdate('schedules', id, { status: nextStatus });
+          showToast(`Статус обновлён: ${nextStatus}`);
+        };
+      });
+
+      document.querySelectorAll('[data-delete-lesson]').forEach(btn => {
+        btn.onclick = async () => {
+          await dbDelete('schedules', btn.getAttribute('data-delete-lesson'));
+          showToast('Занятие удалено');
+        };
+      });
+
+      // Tab 2: AI Test & Homework events
+      const aiTestForm = document.getElementById('ai-test-form');
+      if (aiTestForm) {
+        aiTestForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(aiTestForm);
+          state.isGeneratingAI = true;
+          render();
+          try {
+            const generated = await generateAITest(
+              fd.get('topic'),
+              fd.get('level'),
+              Number(fd.get('count')) || 5,
+              fd.get('format')
+            );
+            state.aiDraftTest = generated;
+            showToast('Тест сгенерирован! Проверьте и назначьте ученику.');
+          } catch (err) {
+            console.error(err);
+            if (err.message === 'NO_API_KEY') {
+              showToast('Укажите geminiApiKey в коде или добавьте тест через «Импорт JSON»', 'info');
+            } else {
+              showToast('Не удалось сгенерировать тест. Попробуйте ещё раз.', 'error');
+            }
+          } finally {
+            state.isGeneratingAI = false;
+            render();
+          }
+        };
+      }
+
+      const discardDraft = document.getElementById('discard-draft-btn');
+      if (discardDraft) {
+        discardDraft.onclick = () => { state.aiDraftTest = null; render(); };
+      }
+
+      const assignDraft = document.getElementById('assign-draft-btn');
+      if (assignDraft) {
+        assignDraft.onclick = async () => {
+          const titleInput = document.getElementById('draft-test-title');
+          await dbAdd('tests', {
+            studentId: state.selectedStudentId,
+            title: titleInput ? titleInput.value.trim() : state.aiDraftTest.title,
+            description: state.aiDraftTest.description || '',
+            questionsJson: JSON.stringify(state.aiDraftTest.questions || []),
+            result: null
+          });
+          state.aiDraftTest = null;
+          showToast('Тест назначен ученику!');
+          render();
+        };
+      }
+
+      const jsonImportBtn = document.getElementById('open-json-import-btn');
+      if (jsonImportBtn) {
+        jsonImportBtn.onclick = () => openJsonImportModal();
+      }
+
+      document.querySelectorAll('[data-view-result]').forEach(btn => {
+        btn.onclick = () => {
+          const t = state.tests.find(x => x.id === btn.getAttribute('data-view-result'));
+          if (t && t.result) openTestResultModal(t);
+        };
+      });
+
+      document.querySelectorAll('[data-delete-test]').forEach(btn => {
+        btn.onclick = async () => {
+          await dbDelete('tests', btn.getAttribute('data-delete-test'));
+          showToast('Тест удалён');
+        };
+      });
+
+      const matForm = document.getElementById('add-material-form');
+      if (matForm) {
+        matForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(matForm);
+          const fileInput = document.getElementById('material-file-input');
+          let fileName = '';
+          let fileData = '';
+          if (fileInput && fileInput.files && fileInput.files[0]) {
+            const file = fileInput.files[0];
+            if (file.size > 400 * 1024) {
+              showToast('Файл слишком большой (макс. 400 КБ). Лучше добавьте ссылку на облако.', 'error');
+              return;
+            }
+            fileName = file.name;
+            fileData = await new Promise((resolve) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.readAsDataURL(file);
+            });
+          }
+          await dbAdd('materials', {
+            studentId: state.selectedStudentId,
+            title: fd.get('title'),
+            description: fd.get('description') || '',
+            link: fd.get('link') || '',
+            fileName,
+            fileData,
+            completed: false,
+            studentComment: ''
+          });
+          matForm.reset();
+          showToast('Материал добавлен');
+        };
+      }
+
+      document.querySelectorAll('[data-delete-material]').forEach(btn => {
+        btn.onclick = async () => {
+          await dbDelete('materials', btn.getAttribute('data-delete-material'));
+          showToast('Материал удалён');
+        };
+      });
+
+      // Tab 3: Notes events
+      const noteForm = document.getElementById('add-note-form');
+      if (noteForm) {
+        noteForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(noteForm);
+          const isGlobal = fd.get('isGlobal') === 'on';
+          await dbAdd('notes', {
+            studentId: isGlobal ? '' : state.selectedStudentId,
+            isGlobal,
+            title: fd.get('title'),
+            category: fd.get('category') || 'Общее',
+            content: fd.get('content'),
+            link: fd.get('link') || ''
+          });
+          noteForm.reset();
+          showToast('Памятка сохранена');
+        };
+      }
+
+      document.querySelectorAll('[data-delete-note]').forEach(btn => {
+        btn.onclick = async () => {
+          await dbDelete('notes', btn.getAttribute('data-delete-note'));
+          showToast('Памятка удалена');
+        };
+      });
+
+      // Tab 4: Quizlet & Flashcards events
+      const aiCardsForm = document.getElementById('ai-cards-form');
+      if (aiCardsForm) {
+        aiCardsForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const topic = new FormData(aiCardsForm).get('topic');
+          const st = state.students.find(s => s.id === state.selectedStudentId);
+          state.isGeneratingCards = true;
+          render();
+          try {
+            const generated = await generateAIFlashcards(topic, st?.subject || '', 8);
+            await dbAdd('flashcards', {
+              studentId: state.selectedStudentId,
+              title: generated.title || topic,
+              quizletUrl: '',
+              cardsJson: JSON.stringify(generated.cards || [])
+            });
+            showToast('Набор карточек сгенерирован и добавлен ученику!');
+          } catch (err) {
+            console.error(err);
+            if (err.message === 'NO_API_KEY') {
+              showToast('Укажите geminiApiKey в коде, чтобы генерировать карточки автоматически', 'info');
+            } else {
+              showToast('Ошибка генерации карточек', 'error');
+            }
+          } finally {
+            state.isGeneratingCards = false;
+            render();
+          }
+        };
+      }
+
+      const deckForm = document.getElementById('add-deck-form');
+      if (deckForm) {
+        deckForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(deckForm);
+          const rawCards = (fd.get('cardsText') || '').trim();
+          const cards = rawCards ? rawCards.split('\n').map(line => {
+            const parts = line.split(/\s*[-—–:]\s*/);
+            return { term: (parts[0] || '').trim(), definition: (parts.slice(1).join(' - ') || '').trim() };
+          }).filter(c => c.term && c.definition) : [];
+
+          const quizletUrl = parseQuizletEmbed(fd.get('quizletUrl'));
+          if (!quizletUrl && cards.length === 0) {
+            showToast('Добавьте ссылку на Quizlet или хотя бы одну карточку', 'error');
+            return;
+          }
+          await dbAdd('flashcards', {
+            studentId: state.selectedStudentId,
+            title: fd.get('title'),
+            quizletUrl,
+            cardsJson: JSON.stringify(cards)
+          });
+          deckForm.reset();
+          showToast('Модуль карточек сохранён');
+        };
+      }
+
+      document.querySelectorAll('[data-delete-deck]').forEach(btn => {
+        btn.onclick = async () => {
+          await dbDelete('flashcards', btn.getAttribute('data-delete-deck'));
+          showToast('Модуль удалён');
+        };
+      });
+    }
+
+    function openStudentModal(student) {
+      const isEdit = !!student;
+      const randomCode = 'ST' + Math.floor(1000 + Math.random() * 9000);
+      openModal(`
+        <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-6 animate-fade-in">
+          <h3 class="text-lg font-bold text-slate-900 mb-4">${isEdit ? 'Редактировать ученика' : 'Новый ученик'}</h3>
+          <form id="student-modal-form" class="space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Имя и фамилия</label>
+              <input name="name" type="text" required value="${escapeHtml(student?.name || '')}" placeholder="Например: Анна Иванова" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Предмет / Уровень / Цель</label>
+              <input name="subject" type="text" value="${escapeHtml(student?.subject || '')}" placeholder="Например: Английский (B1)" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Персональный код доступа</label>
+              <input name="code" type="text" required value="${escapeHtml(student?.code || randomCode)}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono uppercase outline-none focus:border-indigo-500" />
+            </div>
+            <div class="flex justify-end gap-2 pt-2">
+              <button type="button" id="cancel-st-modal" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Отмена</button>
+              <button type="submit" class="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Сохранить</button>
+            </div>
+          </form>
+        </div>
+      `);
+      document.getElementById('cancel-st-modal').onclick = closeModal;
+      document.getElementById('student-modal-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const data = {
+          name: fd.get('name').trim(),
+          subject: fd.get('subject').trim(),
+          code: fd.get('code').trim().toUpperCase()
+        };
+        if (isEdit) {
+          await dbUpdate('students', student.id, data);
+          showToast('Профиль ученика обновлён');
+        } else {
+          const newId = await dbAdd('students', data);
+          if (newId) state.selectedStudentId = newId;
+          showToast('Ученик добавлен!');
+        }
+        closeModal();
+      };
+    }
+
+    function openJsonImportModal() {
+      const sample = JSON.stringify({
+        title: "Мини-тест по теме",
+        description: "Краткое описание теста",
+        questions: [
+          {
+            type: "choice",
+            question: "Выберите правильный вариант: She ___ a doctor.",
+            options: ["am", "is", "are"],
+            correctAnswer: "is",
+            explanation: "С местоимением she используется форма is."
+          }
+        ]
+      }, null, 2);
+
+      const promptTemplate = `Составь учебный тест на тему «[УКАЖИТЕ ТЕМУ]» (уровень: [УРОВЕНЬ], 5 вопросов) и верни ТОЛЬКО валидный JSON строго в таком формате без лишнего текста:\n{\n  "title": "Название теста",\n  "description": "Краткое описание",\n  "questions": [\n    {\n      "type": "choice",\n      "question": "Текст вопроса",\n      "options": ["Вариант 1", "Вариант 2", "Вариант 3", "Вариант 4"],\n      "correctAnswer": "Вариант 1",\n      "explanation": "Краткое пояснение на русском"\n    },\n    {\n      "type": "input",\n      "question": "Вопрос с вводом ответа вручную",\n      "options": [],\n      "correctAnswer": "правильное слово",\n      "explanation": "Краткое пояснение на русском"\n    }\n  ]\n}`;
+
+      openModal(`
+        <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full p-6 animate-fade-in">
+          <div class="flex items-start justify-between gap-2 mb-2">
+            <div>
+              <h3 class="text-lg font-bold text-slate-900">Импорт теста из JSON</h3>
+              <p class="text-xs text-slate-500 mt-0.5">Попросите ИИ в чате составить тест по шаблону и вставьте ответ сюда.</p>
+            </div>
+            <button type="button" id="copy-ai-prompt-btn" class="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold transition shrink-0">
+              Скопировать промпт для чата с ИИ
+            </button>
+          </div>
+          <form id="json-import-form" class="space-y-4 mt-3">
+            <textarea name="json" rows="9" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono outline-none focus:border-indigo-500">${escapeHtml(sample)}</textarea>
+            <div class="flex justify-end gap-2">
+              <button type="button" id="cancel-json-modal" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Отмена</button>
+              <button type="submit" class="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Назначить тест</button>
+            </div>
+          </form>
+        </div>
+      `);
+      document.getElementById('cancel-json-modal').onclick = closeModal;
+      document.getElementById('copy-ai-prompt-btn').onclick = () => {
+        const ta = document.createElement('textarea');
+        ta.value = promptTemplate;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try {
+          document.execCommand('copy');
+          showToast('Промпт скопирован! Вставьте его в чат с ИИ.');
+        } catch {
+          showToast('Не удалось скопировать промпт', 'error');
+        }
+        document.body.removeChild(ta);
+      };
+      document.getElementById('json-import-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const parsed = JSON.parse(e.target.json.value);
+          if (!parsed.title || !Array.isArray(parsed.questions)) throw new Error('Invalid');
+          await dbAdd('tests', {
+            studentId: state.selectedStudentId,
+            title: parsed.title,
+            description: parsed.description || '',
+            questionsJson: JSON.stringify(parsed.questions),
+            result: null
+          });
+          closeModal();
+          showToast('Тест успешно импортирован и назначен!');
+        } catch {
+          showToast('Ошибка в формате JSON. Проверьте структуру.', 'error');
+        }
+      };
+    }
+
+    function openTestResultModal(test) {
+      const res = test.result;
+      const details = res.details || [];
+      openModal(`
+        <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-2xl w-full p-6 animate-fade-in max-h-[85vh] overflow-y-auto">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <h3 class="text-lg font-bold text-slate-900">${escapeHtml(test.title)}</h3>
+              <p class="text-sm font-semibold text-emerald-700">Результат: ${res.score} из ${res.total}</p>
+            </div>
+            <button id="close-res-modal" class="px-3 py-1.5 rounded-lg bg-slate-100 text-sm font-medium text-slate-700 hover:bg-slate-200">Закрыть</button>
+          </div>
+          <div class="space-y-3">
+            ${details.map((d, i) => `
+              <div class="p-3.5 rounded-xl border ${d.isCorrect ? 'bg-emerald-50/50 border-emerald-200' : 'bg-rose-50/50 border-rose-200'} text-sm space-y-1">
+                <p class="font-semibold text-slate-900">${i + 1}. ${escapeHtml(d.question)}</p>
+                <p class="text-xs">Ответ ученика: <span class="font-bold ${d.isCorrect ? 'text-emerald-700' : 'text-rose-700'}">${escapeHtml(d.userAnswer || '—')}</span></p>
+                ${!d.isCorrect ? `<p class="text-xs text-emerald-700">Правильный ответ: <strong>${escapeHtml(d.correctAnswer)}</strong></p>` : ''}
+                ${d.explanation ? `<p class="text-xs text-slate-600">${escapeHtml(d.explanation)}</p>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `);
+      document.getElementById('close-res-modal').onclick = closeModal;
+    }
+
+    // =========================================================================
+    // 10. STUDENT DASHBOARD
+    // =========================================================================
+    function renderStudentDashboard() {
+      const student = state.students.find(s => s.id === state.currentStudentId);
+      if (!student) {
+        state.role = null;
+        return renderAuthScreen();
+      }
+
+      const tabs = [
+        { id: 'schedule', label: 'Расписание' },
+        { id: 'homework', label: 'Домашняя работа' },
+        { id: 'notes', label: 'Памятки' },
+        { id: 'quizlet', label: 'Quizlet и Карточки' }
+      ];
+
+      return `
+        <!-- Student Navbar -->
+        <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+          <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+              <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold shadow-sm">
+                ${escapeHtml(student.name.charAt(0).toUpperCase())}
+              </div>
+              <div>
+                <span class="font-bold text-slate-900 text-sm sm:text-base leading-tight block">Привет, ${escapeHtml(student.name.split(' ')[0])}!</span>
+                <span class="text-xs text-slate-500 block">${escapeHtml(student.subject || 'Личный кабинет')}</span>
+              </div>
+            </div>
+            <button id="student-logout-btn" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 transition">
+              Выйти
+            </button>
+          </div>
+        </header>
+
+        <div class="max-w-5xl mx-auto w-full px-4 sm:px-6 py-6 flex-1 space-y-6">
+          <!-- Navigation Tabs -->
+          <div class="flex flex-wrap gap-2 bg-white p-2 rounded-2xl border border-slate-200/80 shadow-xs">
+            ${tabs.map(t => `
+              <button data-student-tab="${t.id}" class="flex-1 min-w-[120px] py-2.5 px-4 rounded-xl text-sm font-semibold transition ${state.studentTab === t.id ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'}">
+                ${t.label}
+              </button>
+            `).join('')}
+          </div>
+
+          <!-- Content -->
+          <div class="animate-fade-in">
+            ${state.studentTab === 'schedule' ? renderStudentScheduleTab(student) : ''}
+            ${state.studentTab === 'homework' ? renderStudentHomeworkTab(student) : ''}
+            ${state.studentTab === 'notes' ? renderStudentNotesTab(student) : ''}
+            ${state.studentTab === 'quizlet' ? renderStudentQuizletTab(student) : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    // --- Student Tab 1: Schedule ---
+    function renderStudentScheduleTab(student) {
+      const items = state.schedules
+        .filter(x => x.studentId === student.id)
+        .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+      const upcoming = items.filter(x => x.status !== 'Проведено');
+      const past = items.filter(x => x.status === 'Проведено').reverse();
+
+      return `
+        <div class="space-y-6">
+          <section class="space-y-3">
+            <h2 class="text-lg font-bold text-slate-900">Ближайшие занятия</h2>
+            ${upcoming.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+                Пока нет запланированных занятий.
+              </div>
+            ` : `
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                ${upcoming.map(u => `
+                  <div class="bg-white rounded-2xl border border-indigo-100 shadow-xs p-5 flex flex-col justify-between gap-4">
+                    <div class="space-y-1.5">
+                      <span class="inline-block px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold">
+                        ${formatDateRu(u.date)} • ${escapeHtml(u.time)}
+                      </span>
+                      <h3 class="font-bold text-slate-900 text-base">${escapeHtml(u.topic)}</h3>
+                    </div>
+                    ${u.link ? `
+                      <a href="${escapeHtml(u.link)}" target="_blank" class="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold text-center shadow-sm transition">
+                        Подключиться к уроку ↗
+                      </a>
+                    ` : `<p class="text-xs text-slate-400">Ссылка на созвон появится позже</p>`}
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </section>
+
+          ${past.length > 0 ? `
+            <section class="space-y-3">
+              <h2 class="text-base font-bold text-slate-700">Прошедшие уроки</h2>
+              <div class="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100">
+                ${past.map(p => `
+                  <div class="p-4 flex items-center justify-between gap-3">
+                    <div>
+                      <p class="text-sm font-semibold text-slate-800">${escapeHtml(p.topic)}</p>
+                      <p class="text-xs text-slate-500">${formatDateRu(p.date)} • ${escapeHtml(p.time)}</p>
+                    </div>
+                    <span class="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold">Проведено</span>
+                  </div>
+                `).join('')}
+              </div>
+            </section>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    // --- Student Tab 2: Homework & Interactive Test Runner ---
+    function renderStudentHomeworkTab(student) {
+      // If taking a test right now
+      if (state.activeTestId) {
+        const test = state.tests.find(t => t.id === state.activeTestId);
+        if (test) return renderInteractiveTestRunner(test);
+      }
+
+      const tests = state.tests.filter(t => t.studentId === student.id).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const materials = state.materials.filter(m => m.studentId === student.id).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      return `
+        <div class="space-y-6">
+          <!-- Tests Section -->
+          <section class="space-y-3">
+            <h2 class="text-lg font-bold text-slate-900">Интерактивные тесты</h2>
+            ${tests.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">Назначенных тестов пока нет.</div>
+            ` : `
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                ${tests.map(t => {
+                  let qCount = 0;
+                  try { qCount = JSON.parse(t.questionsJson || '[]').length; } catch {}
+                  const done = !!t.result;
+                  return `
+                    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 flex flex-col justify-between gap-4">
+                      <div class="space-y-1.5">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${done ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}">
+                            ${done ? `Пройдено: ${t.result.score} из ${t.result.total}` : 'Нужно пройти'}
+                          </span>
+                          <span class="text-xs text-slate-400">${qCount} вопр.</span>
+                        </div>
+                        <h3 class="font-bold text-slate-900">${escapeHtml(t.title)}</h3>
+                        ${t.description ? `<p class="text-xs text-slate-500">${escapeHtml(t.description)}</p>` : ''}
+                      </div>
+                      <button data-start-test="${t.id}" class="w-full py-2.5 px-4 rounded-xl text-sm font-semibold transition ${done ? 'bg-slate-100 hover:bg-slate-200 text-slate-800' : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'}">
+                        ${done ? 'Посмотреть разбор / Пройти ещё раз' : 'Начать тест'}
+                      </button>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </section>
+
+          <!-- Materials Section -->
+          <section class="space-y-3">
+            <h2 class="text-lg font-bold text-slate-900">Материалы и задания</h2>
+            ${materials.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">Материалов пока нет.</div>
+            ` : `
+              <div class="space-y-3">
+                ${materials.map(m => `
+                  <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-3">
+                    <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div class="space-y-1">
+                        <h3 class="font-bold text-slate-900">${escapeHtml(m.title)}</h3>
+                        ${m.description ? `<p class="text-sm text-slate-600 whitespace-pre-line">${escapeHtml(m.description)}</p>` : ''}
+                        <div class="flex flex-wrap gap-3 pt-1">
+                          ${m.link ? `<a href="${escapeHtml(m.link)}" target="_blank" class="text-xs font-semibold text-indigo-600 hover:underline">Открыть ссылку ↗</a>` : ''}
+                          ${m.fileData ? `<a href="${m.fileData}" download="${escapeHtml(m.fileName || 'file')}" class="text-xs font-semibold text-violet-600 hover:underline">📎 Скачать файл: ${escapeHtml(m.fileName)}</a>` : ''}
+                        </div>
+                      </div>
+                      <button data-toggle-mat="${m.id}" class="px-4 py-2 rounded-xl text-xs font-semibold transition shrink-0 ${m.completed ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-700'}">
+                        ${m.completed ? '✓ Выполнено' : 'Отметить выполненным'}
+                      </button>
+                    </div>
+                    <form data-comment-mat="${m.id}" class="flex gap-2 pt-2 border-t border-slate-100">
+                      <input name="comment" type="text" value="${escapeHtml(m.studentComment || '')}" placeholder="Оставить комментарий или вопрос учителю..." class="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-indigo-500" />
+                      <button type="submit" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition">Отправить</button>
+                    </form>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </section>
+        </div>
+      `;
+    }
+
+    function renderInteractiveTestRunner(test) {
+      let questions = [];
+      try { questions = JSON.parse(test.questionsJson || '[]'); } catch {}
+      const result = state.testSubmittedResult;
+      const answeredCount = Object.keys(state.testAnswers).filter(k => String(state.testAnswers[k] || '').trim() !== '').length;
+      const progress = questions.length ? Math.round((answeredCount / questions.length) * 100) : 0;
+
+      return `
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-6">
+          <div class="flex items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h2 class="text-lg font-bold text-slate-900">${escapeHtml(test.title)}</h2>
+              <p class="text-xs text-slate-500">${questions.length} вопросов</p>
+            </div>
+            <button id="exit-test-btn" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700">
+              ← Назад к ДЗ
+            </button>
+          </div>
+
+          ${!result ? `
+            <!-- Progress Bar -->
+            <div class="space-y-1.5">
+              <div class="flex justify-between text-xs font-medium text-slate-500">
+                <span>Прогресс</span>
+                <span>${answeredCount} из ${questions.length}</span>
+              </div>
+              <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div class="h-full bg-indigo-600 transition-all duration-300" style="width: ${progress}%"></div>
+              </div>
+            </div>
+
+            <div class="space-y-5">
+              ${questions.map((q, idx) => `
+                <div class="p-4 rounded-xl bg-slate-50/80 border border-slate-200/70 space-y-3">
+                  <p class="font-semibold text-slate-900 text-sm">${idx + 1}. ${escapeHtml(q.question)}</p>
+                  ${q.type === 'choice' && q.options && q.options.length ? `
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      ${q.options.map(opt => {
+                        const selected = state.testAnswers[idx] === opt;
+                        return `
+                          <button type="button" data-answer-choice="${idx}" data-answer-val="${escapeHtml(opt)}"
+                            class="p-3 rounded-xl border text-left text-sm font-medium transition ${selected ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'}">
+                            ${escapeHtml(opt)}
+                          </button>
+                        `;
+                      }).join('')}
+                    </div>
+                  ` : `
+                    <input type="text" data-answer-input="${idx}" value="${escapeHtml(state.testAnswers[idx] || '')}" placeholder="Введите ваш ответ..."
+                      class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm outline-none focus:border-indigo-500" />
+                  `}
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="flex justify-end pt-2">
+              <button id="submit-test-btn" class="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-md shadow-indigo-200 transition">
+                Проверить и отправить результат
+              </button>
+            </div>
+          ` : `
+            <!-- Test Result & Error Breakdown -->
+            <div class="p-5 rounded-2xl bg-indigo-50/70 border border-indigo-200 text-center space-y-1">
+              <p class="text-xs font-bold uppercase text-indigo-600">Тест завершён</p>
+              <p class="text-2xl font-extrabold text-slate-900">Ваш результат: ${result.score} из ${result.total}</p>
+              <p class="text-xs text-slate-600">Результат автоматически отправлен преподавателю.</p>
+            </div>
+
+            <div class="space-y-3">
+              ${result.details.map((d, i) => `
+                <div class="p-4 rounded-xl border ${d.isCorrect ? 'bg-emerald-50/60 border-emerald-200' : 'bg-rose-50/60 border-rose-200'} space-y-1.5 text-sm">
+                  <p class="font-semibold text-slate-900">${i + 1}. ${escapeHtml(d.question)}</p>
+                  <p class="text-xs">Ваш ответ: <strong class="${d.isCorrect ? 'text-emerald-700' : 'text-rose-700'}">${escapeHtml(d.userAnswer || 'Нет ответа')}</strong></p>
+                  ${!d.isCorrect ? `<p class="text-xs text-emerald-700">Правильный ответ: <strong>${escapeHtml(d.correctAnswer)}</strong></p>` : ''}
+                  ${d.explanation ? `<p class="text-xs text-slate-600 pt-1">${escapeHtml(d.explanation)}</p>` : ''}
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="flex justify-between pt-2">
+              <button id="retry-test-btn" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-semibold text-slate-700">Пройти заново</button>
+              <button id="finish-test-btn" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold">Вернуться к заданиям</button>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    // --- Student Tab 3: Notes ---
+    function renderStudentNotesTab(student) {
+      const allNotes = state.notes
+        .filter(n => n.isGlobal || n.studentId === student.id)
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      const categories = ['Все', ...new Set(allNotes.map(n => n.category || 'Общее'))];
+      const filtered = allNotes.filter(n => {
+        const matchCat = state.noteCategory === 'Все' || (n.category || 'Общее') === state.noteCategory;
+        const q = state.noteSearch.toLowerCase();
+        const matchSearch = !q || (n.title || '').toLowerCase().includes(q) || (n.content || '').toLowerCase().includes(q);
+        return matchCat && matchSearch;
+      });
+
+      return `
+        <div class="space-y-4">
+          <div class="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-col sm:flex-row gap-3">
+            <input id="student-note-search" type="text" value="${escapeHtml(state.noteSearch)}" placeholder="Поиск по памяткам..." class="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+            <div class="flex flex-wrap gap-1.5">
+              ${categories.map(cat => `
+                <button data-note-cat="${escapeHtml(cat)}" class="px-3 py-1.5 rounded-xl text-xs font-semibold transition ${state.noteCategory === cat ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                  ${escapeHtml(cat)}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+
+          ${filtered.length === 0 ? `
+            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">Памяток по вашему запросу не найдено.</div>
+          ` : `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${filtered.map(n => `
+                <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-2.5">
+                  <span class="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700">${escapeHtml(n.category || 'Общее')}</span>
+                  <h3 class="font-bold text-slate-900">${escapeHtml(n.title)}</h3>
+                  <p class="text-sm text-slate-600 whitespace-pre-line leading-relaxed">${escapeHtml(n.content)}</p>
+                  ${n.link ? `<a href="${escapeHtml(n.link)}" target="_blank" class="inline-block text-xs font-semibold text-indigo-600 hover:underline pt-1">Открыть материал ↗</a>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    // --- Student Tab 4: Quizlet & 3D Flashcards ---
+    function renderStudentQuizletTab(student) {
+      const decks = state.flashcards
+        .filter(d => d.studentId === student.id)
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      if (state.activeDeckId) {
+        const deck = decks.find(d => d.id === state.activeDeckId);
+        if (deck) return renderFlashcardTrainer(deck);
+      }
+
+      return `
+        <div class="space-y-5">
+          ${decks.length === 0 ? `
+            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">Модулей карточек и Quizlet пока нет.</div>
+          ` : decks.map(d => {
+            let cards = [];
+            try { cards = JSON.parse(d.cardsJson || '[]'); } catch {}
+            return `
+              <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-4">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 class="font-bold text-slate-900 text-base">${escapeHtml(d.title)}</h3>
+                    <p class="text-xs text-slate-500">${cards.length ? `${cards.length} карточек в тренажёре` : 'Встроенный модуль Quizlet'}</p>
+                  </div>
+                  ${cards.length ? `
+                    <button data-open-deck="${d.id}" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm transition">
+                      Учить карточки
+                    </button>
+                  ` : ''}
+                </div>
+                ${d.quizletUrl ? `
+                  <div class="rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
+                    <iframe src="${escapeHtml(d.quizletUrl)}" height="420" width="100%" style="border:0" allowfullscreen></iframe>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function renderFlashcardTrainer(deck) {
+      let cards = [];
+      try { cards = JSON.parse(deck.cardsJson || '[]'); } catch {}
+      const total = cards.length;
+      const idx = Math.min(state.deckCardIndex, Math.max(0, total - 1));
+      const card = cards[idx];
+      const knownCount = state.deckKnown.size;
+
+      return `
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-6 max-w-2xl mx-auto">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <h2 class="font-bold text-slate-900">${escapeHtml(deck.title)}</h2>
+              <p class="text-xs text-slate-500">Карточка ${idx + 1} из ${total} • Знаю: ${knownCount}</p>
+            </div>
+            <button id="exit-deck-btn" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700">← Назад</button>
+          </div>
+
+          <!-- 3D Flip Card -->
+          <div id="flip-card-trigger" class="perspective-1000 cursor-pointer select-none h-64 sm:h-72 w-full">
+            <div class="relative w-full h-full transform-style-3d ${state.deckFlipped ? 'rotate-y-180' : ''}">
+              <!-- Front -->
+              <div class="absolute inset-0 backface-hidden bg-gradient-to-br from-indigo-600 to-violet-600 text-white rounded-2xl shadow-lg p-6 flex flex-col items-center justify-center text-center">
+                <span class="text-[11px] uppercase tracking-widest text-indigo-200 mb-3">Термин (нажмите, чтобы перевернуть)</span>
+                <p class="text-2xl sm:text-3xl font-extrabold">${escapeHtml(card?.term || '')}</p>
+              </div>
+              <!-- Back -->
+              <div class="absolute inset-0 backface-hidden rotate-y-180 bg-white border-2 border-indigo-200 text-slate-900 rounded-2xl shadow-lg p-6 flex flex-col items-center justify-center text-center">
+                <span class="text-[11px] uppercase tracking-widest text-indigo-500 mb-3">Перевод / Определение</span>
+                <p class="text-xl sm:text-2xl font-bold text-slate-800">${escapeHtml(card?.definition || '')}</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Study Controls -->
+          <div class="grid grid-cols-2 gap-3">
+            <button id="card-repeat-btn" class="py-3 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-sm border border-amber-200 transition">
+              Повторить ещё
+            </button>
+            <button id="card-know-btn" class="py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-sm transition">
+              ✓ Знаю
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function bindStudentEvents() {
+      document.getElementById('student-logout-btn').onclick = () => {
+        state.role = null;
+        state.currentStudentId = null;
+        state.activeTestId = null;
+        state.activeDeckId = null;
+        render();
+      };
+
+      document.querySelectorAll('[data-student-tab]').forEach(btn => {
+        btn.onclick = () => {
+          state.studentTab = btn.getAttribute('data-student-tab');
+          state.activeTestId = null;
+          state.activeDeckId = null;
+          render();
+        };
+      });
+
+      // Homework: start test
+      document.querySelectorAll('[data-start-test]').forEach(btn => {
+        btn.onclick = () => {
+          const id = btn.getAttribute('data-start-test');
+          const t = state.tests.find(x => x.id === id);
+          state.activeTestId = id;
+          state.testAnswers = {};
+          state.testSubmittedResult = t?.result || null;
+          render();
+        };
+      });
+
+      // Interactive test runner events
+      const exitTest = document.getElementById('exit-test-btn');
+      if (exitTest) exitTest.onclick = () => { state.activeTestId = null; state.testSubmittedResult = null; render(); };
+
+      const finishTest = document.getElementById('finish-test-btn');
+      if (finishTest) finishTest.onclick = () => { state.activeTestId = null; state.testSubmittedResult = null; render(); };
+
+      const retryTest = document.getElementById('retry-test-btn');
+      if (retryTest) retryTest.onclick = () => { state.testAnswers = {}; state.testSubmittedResult = null; render(); };
+
+      document.querySelectorAll('[data-answer-choice]').forEach(btn => {
+        btn.onclick = () => {
+          const idx = btn.getAttribute('data-answer-choice');
+          state.testAnswers[idx] = btn.getAttribute('data-answer-val');
+          render();
+        };
+      });
+
+      document.querySelectorAll('[data-answer-input]').forEach(inp => {
+        inp.oninput = () => {
+          const idx = inp.getAttribute('data-answer-input');
+          state.testAnswers[idx] = inp.value;
+        };
+      });
+
+      const submitTest = document.getElementById('submit-test-btn');
+      if (submitTest) {
+        submitTest.onclick = async () => {
+          const test = state.tests.find(t => t.id === state.activeTestId);
+          if (!test) return;
+          let questions = [];
+          try { questions = JSON.parse(test.questionsJson || '[]'); } catch {}
+          let score = 0;
+          const details = questions.map((q, idx) => {
+            const userAns = String(state.testAnswers[idx] || '').trim();
+            const correctAns = String(q.correctAnswer || '').trim();
+            const isCorrect = userAns.toLowerCase() === correctAns.toLowerCase();
+            if (isCorrect) score++;
+            return {
+              question: q.question,
+              userAnswer: userAns,
+              correctAnswer: correctAns,
+              isCorrect,
+              explanation: q.explanation || ''
+            };
+          });
+          const resultObj = { score, total: questions.length, completedAt: Date.now(), details };
+          state.testSubmittedResult = resultObj;
+          await dbUpdate('tests', test.id, { result: resultObj });
+          showToast(`Тест проверен: ${score} из ${questions.length}!`);
+          render();
+        };
+      }
+
+      // Homework: materials toggle & comment
+      document.querySelectorAll('[data-toggle-mat]').forEach(btn => {
+        btn.onclick = async () => {
+          const id = btn.getAttribute('data-toggle-mat');
+          const m = state.materials.find(x => x.id === id);
+          if (!m) return;
+          await dbUpdate('materials', id, { completed: !m.completed });
+          showToast(!m.completed ? 'Задание отмечено выполненным!' : 'Отметка снята');
+        };
+      });
+
+      document.querySelectorAll('[data-comment-mat]').forEach(form => {
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          const id = form.getAttribute('data-comment-mat');
+          const comment = form.comment.value.trim();
+          await dbUpdate('materials', id, { studentComment: comment });
+          showToast('Комментарий отправлен преподавателю');
+        };
+      });
+
+      // Notes: search & filter
+      const noteSearch = document.getElementById('student-note-search');
+      if (noteSearch) {
+        noteSearch.oninput = (e) => {
+          state.noteSearch = e.target.value;
+          render();
+          const el = document.getElementById('student-note-search');
+          if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+        };
+      }
+
+      document.querySelectorAll('[data-note-cat]').forEach(btn => {
+        btn.onclick = () => {
+          state.noteCategory = btn.getAttribute('data-note-cat');
+          render();
+        };
+      });
+
+      // Flashcards trainer
+      document.querySelectorAll('[data-open-deck]').forEach(btn => {
+        btn.onclick = () => {
+          state.activeDeckId = btn.getAttribute('data-open-deck');
+          state.deckCardIndex = 0;
+          state.deckFlipped = false;
+          state.deckKnown = new Set();
+          state.deckRepeat = new Set();
+          render();
+        };
+      });
+
+      const exitDeck = document.getElementById('exit-deck-btn');
+      if (exitDeck) exitDeck.onclick = () => { state.activeDeckId = null; render(); };
+
+      const flipTrigger = document.getElementById('flip-card-trigger');
+      if (flipTrigger) flipTrigger.onclick = () => { state.deckFlipped = !state.deckFlipped; render(); };
+      const nextCard = (known) => {
+        const deck = state.flashcards.find(d => d.id === state.activeDeckId);
+        let cards = [];
+        try { cards = JSON.parse(deck?.cardsJson || '[]'); } catch {}
+        if (known) state.deckKnown.add(state.deckCardIndex);
+        else state.deckRepeat.add(state.deckCardIndex);
+        state.deckFlipped = false;
+        if (state.deckCardIndex + 1 < cards.length) {
+          state.deckCardIndex++;
+        } else {
+          showToast(`Круг завершён! Вы знаете ${state.deckKnown.size} из ${cards.length} карточек.`);
+          state.deckCardIndex = 0;
+        }
+        render();
+      };
+
+      const knowBtn = document.getElementById('card-know-btn');
+      if (knowBtn) knowBtn.onclick = () => nextCard(true);
+      const repeatBtn = document.getElementById('card-repeat-btn');
+      if (repeatBtn) repeatBtn.onclick = () => nextCard(false);
+    }
+
+    // Start app
+    window.addEventListener('DOMContentLoaded', initApp);
+  </script>
+</body>
+</html>
